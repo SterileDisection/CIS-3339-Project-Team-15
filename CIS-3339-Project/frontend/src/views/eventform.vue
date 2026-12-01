@@ -154,98 +154,105 @@
   </main>
 </template>
 
-<script>
+<script setup>
+// MIGRATION: Options API -> Composition API (<script setup>)
+// - data() { event, activeServices } -> ref()
+// - data() openDescriptions          -> REMOVED, it was never used in the template
+// - setup() + validations()          -> useVuelidate(rules, { event }) with state passed explicitly
+// - mounted()                        -> onMounted()
+// - methods.handleSubmitForm         -> plain function
+// - this.$router                     -> useRouter()
+import { ref, onMounted } from 'vue'
+import { useRouter } from 'vue-router'
 // import vuelidate validations
 import useVuelidate from '@vuelidate/core'
 import { required } from '@vuelidate/validators'
 import { getServices, createEvent } from '../api/api'
+import { useApi } from '../composables/useApi'
 import { useToast } from 'vue-toastification'
 
-//Notifications
+// Notifications
 const toast = useToast()
+// was: this.$router
+const router = useRouter()
 
-export default {
-  data() {
-    return {
-      // event variable to hold new event information
-      event: {
-        name: null,
-        description: null,
-        date: null,
-        services: [],
-        address: {
-          line1: null,
-          line2: null,
-          city: null,
-          county: null,
-          zip: null
-        },
-        attendees: [],
-      },
-      //variable to assign service IDs to event (user clicks checkboxes to add services to event)
-      activeServices: [],
-      // variable that determines which services in the List of Services checkboxes have expanded details
-      openDescriptions: [],
+// was: data() { return { event: {...} } }
+// event variable to hold new event information
+const event = ref({
+  name: null,
+  description: null,
+  date: null,
+  services: [],
+  address: {
+    line1: null,
+    line2: null,
+    city: null,
+    county: null,
+    zip: null
+  },
+  attendees: []
+})
+
+// was: data() activeServices
+// services the user can add to the event (user clicks checkboxes to add services to event)
+const activeServices = ref([])
+
+// custom validator: the value has to be a real date
+const validDate = (value) => {
+  const date = new Date(value)
+  return !isNaN(date)
+}
+
+// custom validator: prevents form submission if new event has a date before the current date
+const notBeforeToday = (value) => {
+  const today = new Date()
+  return value >= today.toISOString().split('T')[0]
+}
+
+// was: validations() { return { event: {...} } }
+const rules = {
+  event: {
+    name: { required },
+    date: {
+      required,
+      validDate,
+      notBeforeToday
     }
-  },
-  setup() {
-    // Register Vuelidate
-    const v$ = useVuelidate();
-    return { v$ };
-  },
-  validations() {
-    // validations
-    const validDate = (value) => {
-      const date = new Date(value)
-      return !isNaN(date)
-    }
+  }
+}
 
-    // prevents form submission if new event has a date before the current date
-    const notBeforeToday = (value) => {
-      const today = new Date()
-      return value >= today.toISOString().split('T')[0]
-    }
+// was: setup() { const v$ = useVuelidate(); return { v$ } }
+const v$ = useVuelidate(rules, { event })
 
-    return {
-      event: {
-        name: { required },
-        date: {
-          required,
-          validDate,
-          notBeforeToday
-        },
-      }
-    }
-  },
-  async mounted() {
-    // when component is mounted, data is loaded
-    try {
-        const response = await getServices();
-        this.activeServices = response.filter(item => item.status === "Active")
-      } catch (error) {
-        toast.error(error)
-      }
-  },
-  methods: {
-    // method called when user tries to create new event
-    async handleSubmitForm() {
-      // Trigger validation
-      this.v$.$validate();
+// F2: both API calls go through useApi(), so there is no try/catch here. error.value is the
+// readable message the api interceptor already built. This also fixes
+// toast.error('error creating new event:', error), which passed the real message as toast
+// OPTIONS and threw it away.
+const { error: servicesError, execute: loadServices } = useApi(getServices)
+const { error: createError, execute: saveEvent } = useApi(createEvent)
 
-      if (this.v$.$error) {
-        toast.error('Please fix input field errors')
-        // Form is invalid, do not proceed
-        return;
-      }
+// was: async mounted() { ... this.activeServices = ... }
+// when component is mounted, load the active services for the checkbox list
+onMounted(async () => {
+  const response = await loadServices()
+  if (servicesError.value) return toast.error(servicesError.value)
+  activeServices.value = response.filter((item) => item.status === 'Active')
+})
 
-      try {
-        const response = await createEvent(this.event);
-        this.$router.push('/findevents')
-        toast.success(response)
-      } catch (error) {
-        toast.error('error creating new event:', error)
-      }
-    },
-  },
+// was: methods.handleSubmitForm()
+// called when user tries to create new event
+async function handleSubmitForm() {
+  // Trigger validation (was: this.v$.$validate(); if (this.v$.$error) return)
+  const isValid = await v$.value.$validate()
+  if (!isValid) {
+    toast.error('Please fix input field errors')
+    // Form is invalid, do not proceed
+    return
+  }
+
+  const response = await saveEvent(event.value)
+  if (createError.value) return toast.error(createError.value)
+  router.push('/findevents')
+  toast.success(response)
 }
 </script>

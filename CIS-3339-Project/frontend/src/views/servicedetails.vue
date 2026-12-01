@@ -62,7 +62,7 @@
           <div class="flex justify-between mt-10 mr-20">
             <div class="flex justify-between mt-10 mr-25">
               <button @click="submitServiceUpdate" type="submit" class="bg-green-700 disabled:opacity-50 text-white rounded"
-                :disabled="user.role === 'viewer'">
+                :disabled="!user.isEditor">
                 Update Service
               </button>
             </div>
@@ -70,13 +70,13 @@
           <!--Delete Service button-->
           <div class="flex justify-between mt-20 mr-20">
             <button @click="submitDeleteService" type="submit" class="bg-red-700 disabled:opacity-50 text-white rounded"
-              :disabled="user.role === 'viewer'">
+              :disabled="!user.isEditor">
               Delete Service
             </button>
           </div>
           <!--Go back button-->
           <div class="flex justify-between mt-20 mr-20">
-            <button type="reset" class="border border-red-700 bg-white text-red-700 rounded" @click="this.$router.back()">
+            <button type="reset" class="border border-red-700 bg-white text-red-700 rounded" @click="router.back()">
               Go back
             </button>
           </div>
@@ -101,7 +101,7 @@
             </tr>
           </thead>
           <tbody class="divide-y divide-gray-300">
-            <tr @click="$router.push({name: 'eventdetails', params: { id: event._id } })" 
+            <tr @click="router.push({name: 'eventdetails', params: { id: event._id } })" 
             v-for="event in events" :key="event._id" class="cursor-pointer"
               :class="{ 'hoverRow': hoverId === event._id }" @mouseenter="hoverId = event._id"
               @mouseleave="hoverId = null">
@@ -116,104 +116,99 @@
   </main>
 </template>
 
-<script>
+<script setup>
+// Sprint 2 migration owner: Quoc Pham
+// MIGRATION: Options API -> Composition API (<script setup>)
+// - data() { service, events, hoverId } -> ref()
+// - setup() + validations() -> useVuelidate(rules, { service }) with state passed explicitly
+// - mounted()             -> onMounted()
+// - methods.*             -> plain functions
+// - methods.formatDate    -> imported from utils/formatDate.js
+// - this.$route / this.$router (and $router in the template) -> useRoute() / useRouter()
+import { ref, onMounted } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import useVuelidate from '@vuelidate/core'
 import { required } from '@vuelidate/validators'
-import { useLoggedInUserStore } from "../store/loggedInUser";
+import { useLoggedInUserStore } from '../store/loggedInUser'
 import { getServiceById, getEventsByServiceId, updateService, deleteService } from '../api/api'
+import { formatDate } from '../utils/formatDate'
+import { useApi } from '../composables/useApi'
 import { useToast } from 'vue-toastification'
 
-//Notifications
+// Notifications
 const toast = useToast()
+// was: this.$route and this.$router
+const route = useRoute()
+const router = useRouter()
+// was: setup() { const user = useLoggedInUserStore() ... }
+const user = useLoggedInUserStore()
 
-export default {
-  data() {
-    return {
-      //variable to store service information
-      service: {
-        name: null,
-        description: null,
-        status: null
-      },
-      // all events that host the service
-      events: [],
-      // variable stores the ID of the row that the mouse is currently hovering over (to highlight the row red)
-      hoverId: null,
-    }
-  },
-  setup() {
-    // register Vuelidate and loggedIn store
-    const v$ = useVuelidate();
-    const user = useLoggedInUserStore();
-    return { v$, user };
-  },
-  validations() {
-    // validations      
-    return {
-      service: {
-        name: { required },
-      },
-    };
-  },
-  async mounted() {
-    // when component is mounted, data is loaded
-    try {
-      const [serviceResponse, eventsResponse] = await Promise.all([
-        getServiceById(this.$route.params.id),
-        getEventsByServiceId(this.$route.params.id),
-      ]);
+// was: data() { return { ... } }
+// service information
+const service = ref({
+  name: null,
+  description: null,
+  status: null
+})
+// all events that host the service
+const events = ref([])
+// variable stores the ID of the row that the mouse is currently hovering over (to highlight the row red)
+const hoverId = ref(null)
 
-      this.service = serviceResponse;
-      this.events = eventsResponse;
-
-    } catch (error) {
-      toast.error(error);
-    }
-  },
-  methods: {
-    // method to format the event dates
-    formatDate(date) {
-      const isoDate = new Date(date);
-      const year = isoDate.getUTCFullYear();
-      const month = String(isoDate.getUTCMonth() + 1).padStart(2, '0');
-      const day = String(isoDate.getUTCDate()).padStart(2, '0');
-      return `${month}/${day}/${year}`;
-    },
-
-    // method called when user attempts to update the service
-    async submitServiceUpdate() {
-      // Trigger validation
-      this.v$.$validate();
-
-      if (this.v$.$error) {
-        // Form is invalid, do not proceed
-        return;
-      }
-
-      try {
-        const response = await updateService(this.$route.params.id, this.service);
-        this.$router.push('/findservice')
-        toast.success(response)
-      } catch (error) {
-        toast.error('error updating service', error)
-      }
-    },
-
-    // method to make the API call to delete the service - can only be deleted service is not used in any event
-    async submitDeleteService() {
-      try {
-        if (this.events.length != 0)
-        {
-          toast.info('Service can not be deleted since it is being used by events.')
-          return
-        }
-        const response = await deleteService(this.$route.params.id);
-        toast.success(response)
-        this.$router.push('/findservice')
-      } catch (error) {
-        toast.error(error)
-      }
-    },
+// was: validations() { return { service: { name: { required } } } }
+const rules = {
+  service: {
+    name: { required }
   }
+}
+
+// was: setup() { const v$ = useVuelidate(); ... }
+const v$ = useVuelidate(rules, { service })
+
+// F2: every API call in this view goes through useApi(), so there is no try/catch here.
+// error.value is the readable message the api interceptor already built. This also fixes
+// toast.error('error updating service', error), which passed the real message as toast
+// OPTIONS and threw it away.
+const { error: loadError, execute: loadService } = useApi((id) =>
+  Promise.all([getServiceById(id), getEventsByServiceId(id)])
+)
+const { error: updateError, execute: saveService } = useApi(updateService)
+const { error: deleteError, execute: removeService } = useApi(deleteService)
+
+// was: async mounted() { ... }
+// when component is mounted, load the service and the events that use it
+onMounted(async () => {
+  const result = await loadService(route.params.id)
+  if (loadError.value) return toast.error(loadError.value)
+  ;[service.value, events.value] = result
+})
+
+// was: methods.submitServiceUpdate()
+// called when user attempts to update the service
+async function submitServiceUpdate() {
+  // Trigger validation (was: this.v$.$validate(); if (this.v$.$error) return)
+  const isValid = await v$.value.$validate()
+  if (!isValid) {
+    // Form is invalid, do not proceed
+    return
+  }
+
+  const response = await saveService(route.params.id, service.value)
+  if (updateError.value) return toast.error(updateError.value)
+  router.push('/findservice')
+  toast.success(response)
+}
+
+// was: methods.submitDeleteService()
+// deletes the service - can only be deleted if no event uses it
+async function submitDeleteService() {
+  if (events.value.length !== 0) {
+    toast.info('Service can not be deleted since it is being used by events.')
+    return
+  }
+  const response = await removeService(route.params.id)
+  if (deleteError.value) return toast.error(deleteError.value)
+  toast.success(response)
+  router.push('/findservice')
 }
 </script>

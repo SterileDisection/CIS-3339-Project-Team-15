@@ -61,101 +61,108 @@
         <h3 class="italic">Click table row to view service details</h3>
       </div>
       <div class="flex flex-col col-span-2">
-        <table class="min-w-full shadow-md rounded">
-          <thead class="bg-gray-50 text-xl">
-            <tr>
-              <th class="p-4 text-left" style="width: 25%;">Service Name</th>
-              <th class="p-4 text-left" style="width: 75%;">Service Description</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-gray-300">
-            <tr @click="$router.push({name: 'servicedetails', params: { id: service._id } })" 
-            v-for="service in services" :key="service._id" class="cursor-pointer"
-              :class="{ 'hoverRow': hoverId === service._id }" @mouseenter="hoverId = service._id"
-              @mouseleave="hoverId = null">
-              <td class="p-4 text-left">{{ service.name }}</td>
-              <td class="p-4 text-left text-sm">{{ service.description }}</td>
-            </tr>
-          </tbody>
-        </table>
+        <!-- F2: loading state, shown while the request is in flight -->
+        <p v-if="loading" class="p-6 text-xl text-center text-gray-500 animate-pulse">Loading services...</p>
+        <!-- F2: error state with the interceptor's message and a Retry button -->
+        <div v-else-if="error" class="p-6 bg-red-50 rounded shadow-md" role="alert">
+          <p class="font-bold text-red-900">Could not load services: {{ error }}</p>
+          <button type="button" class="mt-3 bg-red-700 text-white rounded" @click="retry">Retry</button>
+        </div>
+        <!-- F3: shared DataTable (sorting, 10 rows per page, "Showing X-Y of Z", empty message) -->
+        <DataTable v-else :columns="columns" :rows="services || []" empty-text="No services found"
+          @row-click="openDetails" />
       </div>
     </div>
   </main>
 </template>
 
-<script>
+<script setup>
+// MIGRATION: Options API -> Composition API (<script setup>)
+// - data() { services, searchBy, name, description, hoverId } -> ref()
+// - mounted()          -> the load call now runs directly in setup (see the F2 note below)
+// - methods.loadData / handleSubmitForm -> plain functions
+// - template $router.push(...) -> router.push(...) from useRouter()
+// F2: loading the list now goes through the shared useApi() composable, so the view gets
+//     loading / error / data for free, shows a Retry button on failure, and no longer has its
+//     own try/catch + toast for errors (the api interceptor builds the message)
+// F3: the hand-written <table> was replaced by the shared DataTable component (sorting + paging)
+import { ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { getServices, searchServices } from '../api/api'
-import { useToast } from 'vue-toastification'
+import { useApi } from '../composables/useApi'
+import DataTable from '../components/DataTable.vue'
 
-//Notifications
-const toast = useToast()
+// was: $router in the template
+const router = useRouter()
 
-export default {
-  data() {
-    return {
-      //variable to hold the services for the organization
-      services: null,
-      // Parameters for search to occur
-      searchBy: null,
-      name: null,
-      description: null,
-      // variable stores the ID of the row that the mouse is currently hovering over (to highlight the row red)
-      hoverId: null,
-    }
-  },
-  mounted() {
-    // when component is mounted, load the data
-    this.loadData();
-  },
-  methods: {
-    // method called when component is mounted
-    async loadData() {
-      // Resets all the variables
-      this.searchBy = ''
-      this.name = ''
-      this.description = ''
+// F2: one useApi() call drives the whole list.
+// execute() with no query loads everything; execute(query) runs a search.
+const {
+  data: services,
+  loading,
+  error,
+  execute
+} = useApi((query) => (query ? searchServices(query) : getServices()))
 
-      // get list of services
-      try {
-        const response = await getServices();
-        this.services = response;
-      } catch (error) {
-        toast.error(error)
-      }
-    },
+// Parameters for search to occur
+const searchBy = ref(null)
+const name = ref(null)
+const description = ref(null)
+// F3: columns for the shared DataTable
+const columns = [
+  { label: 'Service Name', field: 'name', style: 'width: 25%;' },
+  { label: 'Service Description', field: 'description', style: 'width: 75%;', cellClass: 'text-sm' }
+]
 
-    // method called when user searches for a service
-    async handleSubmitForm() {
-      // if user searches by service name
-      if (this.searchBy === 'Service Name') {
-        if (this.name) {
-          try {
-            const query = {
-              searchBy: 'name',
-              name: this.name
-            }
-            const response = await searchServices(query)
-            this.services = response;
-          } catch (error) {
-            toast.error(error)
-          }
-        }
-        // if user searches by service description
-      } else if (this.searchBy === 'Service Description') {
-        if (this.description) {
-          try {
-            const query = {
-              searchBy: 'description',
-              description: this.description
-            }
-            const response = await searchServices(query)
-            this.services = response;
-          } catch (error) {
-            toast.error('Error searching services:', error)
-          }
-        }
-      }
-    },
-  },
+// F2: remember the last request so Retry repeats exactly that (the full list or the same search)
+let lastQuery = null
+function runQuery(query = null) {
+  lastQuery = query
+  return execute(query)
 }
+function retry() {
+  execute(lastQuery)
+}
+
+// was: methods.loadData()
+// loads the full list; also used by the Clear Search button
+function loadData() {
+  // Resets all the variables
+  searchBy.value = ''
+  name.value = ''
+  description.value = ''
+  runQuery()
+}
+
+// was: methods.handleSubmitForm()
+// called when user searches for a service
+function handleSubmitForm() {
+  // if user searches by service name
+  if (searchBy.value === 'Service Name') {
+    if (name.value) {
+      runQuery({
+        searchBy: 'name',
+        name: name.value
+      })
+    }
+    // if user searches by service description
+  } else if (searchBy.value === 'Service Description') {
+    if (description.value) {
+      runQuery({
+        searchBy: 'description',
+        description: description.value
+      })
+    }
+  }
+}
+
+// F3: DataTable emits row-click (mouse click or Enter key) with the clicked record
+function openDetails(row) {
+  router.push({ name: 'servicedetails', params: { id: row._id } })
+}
+
+// was: mounted() { this.loadData() }
+// F2: load right away in setup (before the first render) so the page shows "Loading..."
+// immediately instead of flashing the empty message for a moment
+loadData()
 </script>
